@@ -367,9 +367,8 @@ async function connectDB() {
         console.log("MongoDB connected successfully");
         return conn;
       })
-      .catch((err) => {
+      .finally(() => {
         dbPromise = null;
-        throw err;
       });
   }
 
