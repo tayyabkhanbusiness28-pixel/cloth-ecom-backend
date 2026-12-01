@@ -16,7 +16,8 @@ const normalizeMongoUri = (uri) => {
   try {
     const url = new URL(uri);
 
-    if (url.searchParams.get("retryWrites") === null) {
+    // Only default retryWrites=false for local/standalone URIs, not Atlas SRV URIs
+    if (!uri.startsWith("mongodb+srv://") && url.searchParams.get("retryWrites") === null) {
       url.searchParams.set("retryWrites", "false");
     }
 
@@ -29,15 +30,35 @@ const normalizeMongoUri = (uri) => {
 const app = express();
 const PORT = process.env.PORT || 3007;
 
+app.set("trust proxy", 1);
+
 // ==========================================
 // 1. MIDDLEWARE
 // ==========================================
 
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" }
+  })
+);
 
-app.use(cors({
-  origin: process.env.CLIENT_URL || "http://localhost:5173"
-}));
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/+$/, "");
+      if (allowedOrigins.includes("*") || allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    }
+  })
+);
 
 app.use(express.json({ limit: "1mb" }));
 
@@ -310,6 +331,64 @@ function isReplicaSet() {
   const type = top?.description?.type;
   return type === "ReplicaSetWithPrimary" || type === "Sharded" || Boolean(top?.description?.setName);
 }
+
+let dbPromise = null;
+let indexesInitialized = false;
+
+async function connectDB() {
+  if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
+    throw new Error("MONGO_URI and JWT_SECRET environment variables are required");
+  }
+
+  if (process.env.JWT_SECRET.length < 32) {
+    throw new Error("JWT_SECRET must be at least 32 characters");
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (!dbPromise) {
+    const mongoUri = normalizeMongoUri(process.env.MONGO_URI);
+    dbPromise = mongoose
+      .connect(mongoUri, {
+        serverSelectionTimeoutMS: 5000
+      })
+      .then(async (conn) => {
+        if (!indexesInitialized) {
+          await Promise.all([
+            Admin.init(),
+            Category.init(),
+            Product.init(),
+            Order.init()
+          ]);
+          indexesInitialized = true;
+        }
+        console.log("MongoDB connected successfully");
+        return conn;
+      })
+      .catch((err) => {
+        dbPromise = null;
+        throw err;
+      });
+  }
+
+  return dbPromise;
+}
+
+// Ensure database is connected before handling any /api route (serverless safe)
+app.use("/api", async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    console.error("Database connection error:", error.message);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Database connection failed"
+    });
+  }
+});
 
 // ==========================================
 // 7. ADMIN AUTH MIDDLEWARE
@@ -1522,7 +1601,8 @@ app.get("/api/admin/dashboard", adminAuth, async (req, res) => {
 app.get("/", (req, res) => {
   res.json({
     success: true,
-    message: "E-Commerce Store API is running"
+    message: "E-Commerce Store API is running",
+    databaseConfigured: Boolean(process.env.MONGO_URI && process.env.JWT_SECRET)
   });
 });
 
@@ -1548,38 +1628,20 @@ app.use((error, req, res, next) => {
 // 21. CONNECT DATABASE & START SERVER
 // ==========================================
 
-async function startServer() {
-  try {
-    if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
-      throw new Error("MONGO_URI and JWT_SECRET are required");
-    }
-
-    if (process.env.JWT_SECRET.length < 32) {
-      throw new Error("JWT_SECRET must be at least 32 characters");
-    }
-
-    const mongoUri = normalizeMongoUri(process.env.MONGO_URI);
-    await mongoose.connect(mongoUri, { retryWrites: false });
-
-    // Build unique indexes before accepting requests.
-    await Admin.init();
-    await Category.init();
-    await Product.init();
-    await Order.init();
-
-    console.log("MongoDB connected successfully");
-
-    app.listen(PORT, () => {
-      console.log(`Server running at http://localhost:${PORT}`);
-      console.log("Admin creation: POST /api/admin/create");
-      console.log("Admin login: POST /api/admin/login");
-      console.log("Customer registration: Disabled");
+if (!process.env.VERCEL) {
+  connectDB()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`Server running at http://localhost:${PORT}`);
+        console.log("Admin creation: POST /api/admin/create");
+        console.log("Admin login: POST /api/admin/login");
+        console.log("Customer registration: Disabled");
+      });
+    })
+    .catch((error) => {
+      console.error("Server startup error:", error.message);
+      process.exit(1);
     });
-
-  } catch (error) {
-    console.error("Server startup error:", error.message);
-    process.exit(1);
-  }
 }
 
-startServer();
+export default app;
