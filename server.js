@@ -2,13 +2,16 @@
 import express from "express";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 
-dotenv.config();
+const backendDirectory = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(backendDirectory, ".env") });
 
 const normalizeMongoUri = (uri) => {
   if (!uri) return uri;
@@ -337,7 +340,9 @@ let indexesInitialized = false;
 
 async function connectDB() {
   if (!process.env.MONGO_URI || !process.env.JWT_SECRET) {
-    throw new Error("MONGO_URI and JWT_SECRET environment variables are required");
+    throw new Error(
+      "MONGO_URI and JWT_SECRET are required. Set them in backend/.env for local runs or in the hosting provider environment settings for deployment.",
+    );
   }
 
   if (process.env.JWT_SECRET.length < 32) {
