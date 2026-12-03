@@ -50,12 +50,28 @@ const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
+const isVercelOrigin = (origin) => {
+  try {
+    const { hostname, protocol } = new URL(origin);
+    return (
+      protocol === "https:" &&
+      (hostname === "vercel.app" || hostname.endsWith(".vercel.app"))
+    );
+  } catch {
+    return false;
+  }
+};
+
 app.use(
   cors({
     origin(origin, callback) {
       if (!origin) return callback(null, true);
       const normalized = origin.replace(/\/+$/, "");
-      if (allowedOrigins.includes("*") || allowedOrigins.includes(normalized)) {
+      if (
+        allowedOrigins.includes("*") ||
+        allowedOrigins.includes(normalized) ||
+        (process.env.VERCEL && isVercelOrigin(normalized))
+      ) {
         return callback(null, true);
       }
       return callback(null, false);
